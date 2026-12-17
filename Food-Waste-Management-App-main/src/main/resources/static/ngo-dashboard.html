@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>FoodShare | NGO dashboard</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; color: #20342a; background: #f3f8f4; font: 15px/1.5 system-ui, sans-serif; }
+        header { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 20px max(24px, calc((100% - 1050px) / 2)); color: white; background: #18794e; }
+        header h1 { margin: 0; font-size: 23px; }
+        header p { margin: 3px 0 0; color: #e2f2e8; }
+        main { width: min(1050px, calc(100% - 32px)); margin: 28px auto 60px; display: grid; gap: 18px; }
+        section { padding: 22px; border: 1px solid #e0e9e2; border-radius: 12px; background: white; box-shadow: 0 3px 14px #183d2810; }
+        h2 { margin: 0 0 14px; }
+        button { padding: 9px 13px; border: 0; border-radius: 7px; color: white; background: #18794e; font: inherit; font-weight: 650; cursor: pointer; }
+        button:hover { background: #11613e; }
+        .card, .row { padding: 15px 0; border-top: 1px solid #e5ece7; }
+        .card:first-child, .row:first-child { border-top: 0; }
+        .card p, .row p { margin: 4px 0; color: #64736a; }
+        .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+        .card { padding: 17px; border: 1px solid #e5ece7; border-radius: 9px; }
+        .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+        .stat { padding: 15px; border-radius: 9px; background: #f3f8f4; }
+        .stat strong { display: block; color: #18794e; font-size: 25px; }
+        .message { min-height: 23px; margin: 12px 0 0; color: #11613e; }
+        .error { color: #b42318; }
+        .muted, .empty { color: #64736a; }
+        @media (max-width: 620px) { header { padding: 18px; } section { padding: 17px; } }
+    </style>
+</head>
+<body>
+<header>
+    <div><h1>NGO dashboard</h1><p id="welcome"></p></div>
+    <button id="logout" type="button">Log out</button>
+</header>
+<main>
+    <section>
+        <h2>Available food</h2>
+        <p class="muted">Expired food is excluded. This list refreshes every 15 seconds.</p>
+        <div id="available" class="cards"></div>
+        <p id="available-message" class="message" aria-live="polite"></p>
+    </section>
+    <section>
+        <h2>My collection requests</h2>
+        <div id="requests"></div>
+        <p id="requests-message" class="message" aria-live="polite"></p>
+    </section>
+    <section>
+        <h2>Your food collected</h2>
+        <div class="stats">
+            <div class="stat"><strong id="collected-count">—</strong>Collections completed</div>
+            <div class="stat"><strong id="collected-quantity">—</strong>Food collected (kg)</div>
+        </div>
+        <p id="stats-message" class="message" aria-live="polite"></p>
+    </section>
+</main>
+<script>
+    let user;
+    try { user = JSON.parse(localStorage.getItem("foodshareUser") || "null"); }
+    catch { localStorage.removeItem("foodshareUser"); }
+    if (!user || user.role !== "NGO") window.location.replace("index.html");
+    document.querySelector("#welcome").textContent = user ? `Welcome, ${user.name}` : "";
+
+    async function api(path, options = {}) {
+        const response = await fetch(path, { credentials: "same-origin", ...options,
+            headers: { "Content-Type": "application/json", ...options.headers } });
+        const body = response.status === 204 ? null : await response.json().catch(() => ({}));
+        if (response.status === 401 || response.status === 403) {
+            localStorage.removeItem("foodshareUser");
+            window.location.replace("index.html");
+            throw new Error(response.status === 401 ? "Please log in again" : "This dashboard is not available for your role");
+        }
+        if (!response.ok) throw new Error(body?.error || `Request failed (${response.status})`);
+        return body;
+    }
+
+    function message(id, text, isError = false) {
+        const element = document.querySelector(`#${id}`);
+        element.textContent = text;
+        element.classList.toggle("error", isError);
+    }
+
+    document.querySelector("#logout").addEventListener("click", async () => {
+        try { await api("/api/auth/logout", { method: "POST" }); }
+        finally {
+            localStorage.removeItem("foodshareUser");
+            window.location.replace("index.html");
+        }
+    });
+
+    async function loadAvailable() {
+        const list = document.querySelector("#available");
+        try {
+            const donations = await api("/api/donations/available");
+            list.replaceChildren();
+            if (!donations.length) {
+                list.innerHTML = '<p class="empty">No available donations right now.</p>';
+                return;
+            }
+            donations.forEach(donation => {
+                const card = document.createElement("article");
+                card.className = "card";
+                card.innerHTML = `<h3>${escapeHtml(donation.foodName)}</h3>
+                    <p>${donation.quantityKg} kg · ${donation.foodType.replace("_", " ")}</p>
+                    <p>Donor: ${escapeHtml(donation.donorName)}</p>
+                    <p>Pickup: ${escapeHtml(donation.pickupLocation)}</p>
+                    <p>Expires: ${new Date(donation.expiryTime).toLocaleString()}</p>`;
+                const button = document.createElement("button");
+                button.type = "button";
+                button.textContent = "Request pickup";
+                button.addEventListener("click", () => requestPickup(donation.id, button));
+                card.append(button);
+                list.append(card);
+            });
+            message("available-message", "");
+        } catch (error) { message("available-message", error.message, true); }
+    }
+
+    async function requestPickup(id, button) {
+        button.disabled = true;
+        try {
+            await api(`/api/donations/${id}/request`, { method: "POST" });
+            message("available-message", "Pickup requested. Track the request below.");
+            await Promise.all([loadAvailable(), loadRequests(), loadStats()]);
+        } catch (error) {
+            message("available-message", error.message, true);
+            button.disabled = false;
+        }
+    }
+
+    async function loadRequests() {
+        const list = document.querySelector("#requests");
+        try {
+            const requests = await api("/api/donations/requests/mine");
+            list.replaceChildren();
+            if (!requests.length) {
+                list.innerHTML = '<p class="empty">You have not requested a collection yet.</p>';
+                return;
+            }
+            requests.forEach(request => {
+                const row = document.createElement("article");
+                row.className = "row";
+                row.innerHTML = `<strong>${escapeHtml(request.foodName)}</strong> · ${request.quantityKg} kg
+                    <p>Request status: ${request.requestStatus} · Requested ${new Date(request.requestedAt).toLocaleString()}</p>`;
+                list.append(row);
+            });
+        } catch (error) { message("requests-message", error.message, true); }
+    }
+
+    async function loadStats() {
+        try {
+            const stats = await api("/api/donations/statistics");
+            document.querySelector("#collected-count").textContent = stats.collectedDonationsCount;
+            document.querySelector("#collected-quantity").textContent = Number(stats.collectedQuantityKg).toFixed(1);
+            message("stats-message", "");
+        } catch (error) { message("stats-message", error.message, true); }
+    }
+
+    function escapeHtml(value) {
+        const span = document.createElement("span");
+        span.textContent = value;
+        return span.innerHTML;
+    }
+
+    window.setInterval(() => loadAvailable(), 15000);
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") loadAvailable();
+    });
+    loadAvailable();
+    loadRequests();
+    loadStats();
+</script>
+</body>
+</html>

@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>FoodShare | Donor dashboard</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; color: #20342a; background: #f3f8f4; font: 15px/1.5 system-ui, sans-serif; }
+        header { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 20px max(24px, calc((100% - 1050px) / 2)); color: white; background: #18794e; }
+        header h1 { margin: 0; font-size: 23px; }
+        header p { margin: 3px 0 0; color: #e2f2e8; }
+        main { width: min(1050px, calc(100% - 32px)); margin: 28px auto 60px; display: grid; gap: 18px; }
+        section { padding: 22px; border: 1px solid #e0e9e2; border-radius: 12px; background: white; box-shadow: 0 3px 14px #183d2810; }
+        h2 { margin: 0 0 14px; }
+        form, .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 13px; align-items: end; }
+        label { display: grid; gap: 5px; font-weight: 600; }
+        input, select { width: 100%; padding: 10px; border: 1px solid #ccd8cf; border-radius: 7px; font: inherit; }
+        button { padding: 9px 13px; border: 0; border-radius: 7px; background: #e4eee7; color: #11613e; font: inherit; font-weight: 650; cursor: pointer; }
+        button.primary { color: white; background: #18794e; }
+        button.danger { color: #a51d18; }
+        .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+        .row { padding: 14px 0; border-top: 1px solid #e5ece7; }
+        .row:first-child { border-top: 0; }
+        .row p { margin: 3px 0; color: #64736a; }
+        .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+        .stat { padding: 15px; border-radius: 9px; background: #f3f8f4; }
+        .stat strong { display: block; color: #18794e; font-size: 25px; }
+        .message { min-height: 23px; margin: 12px 0 0; color: #11613e; }
+        .error { color: #b42318; }
+        .muted, .empty { color: #64736a; }
+        @media (max-width: 620px) { header { padding: 18px; } section { padding: 17px; } }
+    </style>
+</head>
+<body>
+<header>
+    <div><h1>Donor dashboard</h1><p id="welcome"></p></div>
+    <button id="logout" type="button">Log out</button>
+</header>
+<main>
+    <section>
+        <h2>Post surplus food</h2>
+        <form id="donation-form">
+            <label>Food name<input name="foodName" required></label>
+            <label>Food type<select name="foodType"><option value="VEG">Vegetarian</option><option value="NON_VEG">Non-vegetarian</option></select></label>
+            <label>Quantity (kg)<input name="quantityKg" type="number" min="0.01" step="0.01" required></label>
+            <label>Pickup location<input name="pickupLocation" required></label>
+            <label>Expiry time<input name="expiryTime" type="datetime-local" required></label>
+            <button class="primary">Post as available</button>
+        </form>
+        <p id="post-message" class="message" aria-live="polite"></p>
+    </section>
+    <section>
+        <h2>Incoming NGO requests</h2>
+        <div id="requests"></div>
+        <p id="requests-message" class="message" aria-live="polite"></p>
+    </section>
+    <section>
+        <h2>Your donation stats</h2>
+        <div class="stats">
+            <div class="stat"><strong id="total-count">—</strong>Total donations</div>
+            <div class="stat"><strong id="total-quantity">—</strong>Food posted (kg)</div>
+            <div class="stat"><strong id="collected-count">—</strong>Collected donations</div>
+            <div class="stat"><strong id="collected-quantity">—</strong>Food collected (kg)</div>
+        </div>
+        <p id="stats-message" class="message" aria-live="polite"></p>
+    </section>
+</main>
+<script>
+    let user;
+    try { user = JSON.parse(localStorage.getItem("foodshareUser") || "null"); }
+    catch { localStorage.removeItem("foodshareUser"); }
+    if (!user || user.role !== "DONOR") window.location.replace("index.html");
+    document.querySelector("#welcome").textContent = user ? `Welcome, ${user.name}` : "";
+
+    async function api(path, options = {}) {
+        const response = await fetch(path, { credentials: "same-origin", ...options,
+            headers: { "Content-Type": "application/json", ...options.headers } });
+        const body = response.status === 204 ? null : await response.json().catch(() => ({}));
+        if (response.status === 401 || response.status === 403) {
+            localStorage.removeItem("foodshareUser");
+            window.location.replace("index.html");
+            throw new Error(response.status === 401 ? "Please log in again" : "This dashboard is not available for your role");
+        }
+        if (!response.ok) throw new Error(body?.error || `Request failed (${response.status})`);
+        return body;
+    }
+
+    function message(id, text, isError = false) {
+        const element = document.querySelector(`#${id}`);
+        element.textContent = text;
+        element.classList.toggle("error", isError);
+    }
+
+    document.querySelector("#logout").addEventListener("click", async () => {
+        try { await api("/api/auth/logout", { method: "POST" }); }
+        finally {
+            localStorage.removeItem("foodshareUser");
+            window.location.replace("index.html");
+        }
+    });
+
+    document.querySelector("#donation-form").addEventListener("submit", async event => {
+        event.preventDefault();
+        const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+        data.quantityKg = Number(data.quantityKg);
+        data.expiryTime = `${data.expiryTime}:00`;
+        try {
+            const donation = await api("/api/donations", { method: "POST", body: JSON.stringify(data) });
+            event.currentTarget.reset();
+            message("post-message", `${donation.foodName} posted and available for pickup.`);
+            await loadStats();
+        } catch (error) { message("post-message", error.message, true); }
+    });
+
+    async function updateStatus(donationId, status) {
+        try {
+            await api(`/api/donations/${donationId}/status`, {
+                method: "PUT", body: JSON.stringify({ status })
+            });
+            message("requests-message", `Donation ${donationId} updated: ${status.toLowerCase()}.`);
+            await Promise.all([loadRequests(), loadStats()]);
+        } catch (error) { message("requests-message", error.message, true); }
+    }
+
+    async function loadRequests() {
+        const list = document.querySelector("#requests");
+        try {
+            const requests = await api("/api/donations/requests/incoming");
+            list.replaceChildren();
+            if (!requests.length) {
+                list.innerHTML = '<p class="empty">No NGO requests yet.</p>';
+                return;
+            }
+            requests.forEach(request => {
+                const row = document.createElement("article");
+                row.className = "row";
+                row.innerHTML = `<strong>${escapeHtml(request.foodName)}</strong> · ${request.quantityKg} kg
+                    <p>NGO: ${escapeHtml(request.ngoName)} · Requested ${new Date(request.requestedAt).toLocaleString()}</p>
+                    <p>Request status: ${request.requestStatus} · Donation: ${request.donationStatus || ""}</p>`;
+                const actions = document.createElement("div");
+                actions.className = "actions";
+                if (request.requestStatus === "PENDING") {
+                    actions.append(actionButton("Accept", "ACCEPTED", request.donationId, "primary"));
+                    actions.append(actionButton("Reject", "REJECTED", request.donationId, "danger"));
+                } else if (request.requestStatus === "ACCEPTED") {
+                    actions.append(actionButton("Mark collected", "COLLECTED", request.donationId, "primary"));
+                }
+                row.append(actions);
+                list.append(row);
+            });
+        } catch (error) { message("requests-message", error.message, true); }
+    }
+
+    function actionButton(label, status, donationId, style = "") {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.className = style;
+        button.addEventListener("click", () => updateStatus(donationId, status));
+        return button;
+    }
+
+    async function loadStats() {
+        try {
+            const stats = await api("/api/donations/statistics");
+            document.querySelector("#total-count").textContent = stats.totalDonationsCount;
+            document.querySelector("#total-quantity").textContent = Number(stats.totalQuantityKg).toFixed(1);
+            document.querySelector("#collected-count").textContent = stats.collectedDonationsCount;
+            document.querySelector("#collected-quantity").textContent = Number(stats.collectedQuantityKg).toFixed(1);
+        } catch (error) { message("stats-message", error.message, true); }
+    }
+
+    function escapeHtml(value) {
+        const span = document.createElement("span");
+        span.textContent = value;
+        return span.innerHTML;
+    }
+
+    loadRequests();
+    loadStats();
+</script>
+</body>
+</html>

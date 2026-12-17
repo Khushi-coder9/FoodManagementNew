@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>FoodShare | Sign in</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; color: #20342a; background: #f3f8f4; font: 16px/1.5 system-ui, sans-serif; }
+        header { padding: 24px max(24px, calc((100% - 900px) / 2)); color: white; background: #18794e; }
+        header h1 { margin: 0; }
+        header p { margin: 4px 0 0; color: #e2f2e8; }
+        main { width: min(900px, calc(100% - 32px)); margin: 32px auto; }
+        .forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 18px; }
+        section { padding: 24px; border: 1px solid #e0e9e2; border-radius: 12px; background: white; box-shadow: 0 3px 14px #183d2810; }
+        h2 { margin: 0 0 16px; }
+        form { display: grid; gap: 13px; }
+        label { display: grid; gap: 5px; font-weight: 600; }
+        input, select { width: 100%; padding: 10px; border: 1px solid #ccd8cf; border-radius: 7px; font: inherit; }
+        button { padding: 11px 15px; border: 0; border-radius: 8px; color: white; background: #18794e; font: inherit; font-weight: 650; cursor: pointer; }
+        button:hover { background: #11613e; }
+        .message { min-height: 24px; margin: 14px 0 0; color: #11613e; }
+        .error { color: #b42318; }
+        @media (max-width: 600px) { header { padding: 20px; } section { padding: 18px; } }
+    </style>
+</head>
+<body>
+<header>
+    <h1>FoodShare</h1>
+    <p>Rescue good food. Share it with your community.</p>
+</header>
+<main>
+    <div class="forms">
+        <section>
+            <h2>Log in</h2>
+            <form id="login-form">
+                <label>Email<input name="email" type="email" autocomplete="username" required></label>
+                <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+                <button>Log in</button>
+            </form>
+        </section>
+        <section>
+            <h2>Create account</h2>
+            <form id="register-form">
+                <label>Your name<input name="name" autocomplete="name" required></label>
+                <label>Email<input name="email" type="email" autocomplete="email" required></label>
+                <label>Password<input name="password" type="password" autocomplete="new-password" required></label>
+                <label>Role<select name="role" required><option value="DONOR">Donor</option><option value="NGO">NGO</option></select></label>
+                <label>Phone<input name="phone" type="tel" autocomplete="tel" required></label>
+                <label>Address<input name="address" autocomplete="street-address" required></label>
+                <button>Create account</button>
+            </form>
+        </section>
+    </div>
+    <p id="message" class="message" aria-live="polite"></p>
+</main>
+<script>
+    const message = document.querySelector("#message");
+    const dashboardFor = role => role === "DONOR" ? "donor-dashboard.html" : "ngo-dashboard.html";
+    let savedUser;
+    try { savedUser = JSON.parse(localStorage.getItem("foodshareUser") || "null"); }
+    catch { localStorage.removeItem("foodshareUser"); }
+    if (savedUser && (savedUser.role === "DONOR" || savedUser.role === "NGO")) {
+        window.location.replace(dashboardFor(savedUser.role));
+    }
+
+    async function api(path, body) {
+        const response = await fetch(path, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify(body)
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
+        return result;
+    }
+
+    function values(form) {
+        return Object.fromEntries(new FormData(form).entries());
+    }
+
+    document.querySelector("#register-form").addEventListener("submit", async event => {
+        event.preventDefault();
+        try {
+            const user = await api("/api/auth/register", values(event.currentTarget));
+            event.currentTarget.reset();
+            message.textContent = `Account created for ${user.name}. Log in to continue.`;
+            message.classList.remove("error");
+            document.querySelector('#login-form [name="email"]').value = user.email;
+        } catch (error) {
+            message.textContent = error.message;
+            message.classList.add("error");
+        }
+    });
+
+    document.querySelector("#login-form").addEventListener("submit", async event => {
+        event.preventDefault();
+        try {
+            const user = await api("/api/auth/login", values(event.currentTarget));
+            localStorage.setItem("foodshareUser", JSON.stringify(user));
+            window.location.replace(dashboardFor(user.role));
+        } catch (error) {
+            message.textContent = error.message;
+            message.classList.add("error");
+        }
+    });
+</script>
+</body>
+</html>
